@@ -14,7 +14,7 @@
 ##     Forked from https://github.com/jackyaz/ntpMerlin     ##
 ##                                                          ##
 ##############################################################
-# Last Modified: 2026-Jun-24
+# Last Modified: 2026-Nov-29
 #-------------------------------------------------------------
 
 ###############       Shellcheck directives      #############
@@ -36,19 +36,24 @@
 ### Start of script variables ###
 readonly SCRIPT_NAME="ntpMerlin"
 readonly SCRIPT_NAME_LOWER="$(echo "$SCRIPT_NAME" | tr 'A-Z' 'a-z' | sed 's/d//')"
-readonly SCRIPT_VERSION="v3.4.16"
-readonly SCRIPT_VERSTAG="26062400"
+readonly SCRIPT_VERSION="v3.5.0"
+readonly SCRIPT_VERSTAG="26112923"
 SCRIPT_BRANCH="develop"
-SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/$SCRIPT_NAME/$SCRIPT_BRANCH"
-readonly SCRIPT_DIR="/jffs/addons/$SCRIPT_NAME_LOWER.d"
+SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/${SCRIPT_NAME}/$SCRIPT_BRANCH"
+
+readonly TEMP_DIR="/tmp/var/tmp"
+readonly JFFS_ADDONS="/jffs/addons"
+readonly JFFS_SCRIPTS="/jffs/scripts"
+readonly SCRIPT_DIR="${JFFS_ADDONS}/${SCRIPT_NAME_LOWER}.d"
+readonly SCRIPT_FPATH="${JFFS_SCRIPTS}/$SCRIPT_NAME_LOWER"
 readonly SCRIPT_WEBPAGE_DIR="$(readlink -f /www/user)"
-readonly SCRIPT_WEB_DIR="$SCRIPT_WEBPAGE_DIR/$SCRIPT_NAME_LOWER"
-readonly SHARED_DIR="/jffs/addons/shared-jy"
-readonly SHARED_REPO="https://raw.githubusercontent.com/AMTM-OSR/shared-jy/master"
-readonly SHARED_WEB_DIR="$SCRIPT_WEBPAGE_DIR/shared-jy"
+readonly SCRIPT_WEB_DIR="${SCRIPT_WEBPAGE_DIR}/$SCRIPT_NAME_LOWER"
+readonly SHARED_DIR="${JFFS_ADDONS}/shared-jy"
+readonly SHARED_LIBS_DIR="${JFFS_ADDONS}/shared-libs"
+readonly SHARED_REPO="https://raw.githubusercontent.com/AMTM-OSR/shared-jy/${SCRIPT_BRANCH}"
+readonly SHARED_WEB_DIR="${SCRIPT_WEBPAGE_DIR}/shared-jy"
 readonly TEMP_MENU_TREE="/tmp/menuTree.js"
 
-[ -z "$(nvram get odmpid)" ] && ROUTER_MODEL="$(nvram get productid)" || ROUTER_MODEL="$(nvram get odmpid)"
 [ -f /opt/bin/sqlite3 ] && SQLITE3_PATH=/opt/bin/sqlite3 || SQLITE3_PATH=/usr/sbin/sqlite3
 
 ##-------------------------------------##
@@ -62,9 +67,17 @@ readonly webPageLineTabExp="\{url: \"$webPageFileRegExp\", tabName: "
 readonly webPageLineRegExp="${webPageLineTabExp}\"$SCRIPT_NAME\"\},"
 readonly BEGIN_MenuAddOnsTag="/\*\*BEGIN:_AddOns_\*\*/"
 readonly ENDIN_MenuAddOnsTag="/\*\*ENDIN:_AddOns_\*\*/"
-readonly branchxStr_TAG="[Branch: $SCRIPT_BRANCH]"
-readonly versionDev_TAG="${SCRIPT_VERSION}_${SCRIPT_VERSTAG}"
-readonly versionMod_TAG="$SCRIPT_VERSION on $ROUTER_MODEL"
+
+# To handle stuck 'nvram' and 'wl' commands #
+readonly StuckCmdsCONFIG="${SCRIPT_DIR}/StuckCmds.conf"
+readonly CRU_Cmd_SH="${SHARED_LIBS_DIR}/CRU_Cmd.sh"
+readonly CRU_CmdHandlerSH="${SHARED_LIBS_DIR}/CRU_CmdHandler.sh"
+readonly WL_CmdHandlerLIB="${SHARED_LIBS_DIR}/WL_CmdHandler.lib.sh"
+readonly NVRAM_CmdHandlerLIB="${SHARED_LIBS_DIR}/NVRAM_CmdHandler.lib.sh"
+
+readonly curlHTTPstatusStr="HTTP_Status_Code"
+readonly curlTmpLogFile="${TEMP_DIR}/tmpCurl_${SCRIPT_NAME}_$$.TMP.LOG"
+readonly curlErrLogFile="${TEMP_DIR}/tmpCurl_${SCRIPT_NAME}_$$.ERR.LOG"
 
 # To support automatic script updates from AMTM #
 doScriptUpdateFromAMTM=true
@@ -87,20 +100,20 @@ readonly SHARE_TEMP_DIR="/opt/share/tmp"
 ##-------------------------------------##
 ## Added by Martinski W. [2025-Jun-04] ##
 ##-------------------------------------##
-readonly sqlDBLogFileSize=102400
+readonly sqlDBLogFileSize=102400   ## 100KB ##
 readonly sqlDBLogDateTime="%Y-%m-%d %H:%M:%S"
 readonly sqlDBLogFileName="${SCRIPT_NAME}_DBSQL_DEBUG.LOG"
 
 ### End of script variables ###
 
 ### Start of output format variables ###
-readonly CRIT="\\e[41m"
-readonly ERR="\\e[31m"
-readonly WARN="\\e[33m"
-readonly PASS="\\e[32m"
-readonly BOLD="\\e[1m"
-readonly SETTING="${BOLD}\\e[36m"
-readonly CLEARFORMAT="\\e[0m"
+readonly CRIT="\e[41m"
+readonly ERR="\e[31m"
+readonly WARN="\e[33m"
+readonly PASS="\e[32m"
+readonly BOLD="\e[1m"
+readonly SETTING="${BOLD}\e[36m"
+readonly CLEARFORMAT="\e[0m"
 
 ##-------------------------------------##
 ## Added by Martinski W. [2025-Feb-15] ##
@@ -126,6 +139,22 @@ unset LD_LIBRARY_PATH
 # Give priority to built-in binaries #
 export PATH="/bin:/usr/bin:/sbin:/usr/sbin:$PATH"
 
+if [ -z "$(which crontab)" ]
+then readonly cronListCmd="cru l"
+else readonly cronListCmd="crontab -l"
+fi
+
+if [ -t 0 ] && ! tty | grep -qwi "NOT"
+then readonly isInteractive=true
+else readonly isInteractive=false
+fi
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Sep-05] ##
+##-------------------------------------##
+_PrintMsg_()
+{ "$isInteractive" && printf "$1" ; }
+
 ##----------------------------------------##
 ## Modified by Martinski W. [2025-Jan-04] ##
 ##----------------------------------------##
@@ -137,7 +166,7 @@ Print_Output()
 	then prioStr="$3"
 	else prioStr="NOTICE"
 	fi
-	if [ "$1" = "true" ]
+	if [ "$1" = "true" ] || [ "$1" = "LogOnly" ]
 	then
 		case "$prioStr" in
 		    "$CRIT") prioNum=2 ;;
@@ -148,53 +177,141 @@ Print_Output()
 		esac
 		logger -t "${SCRIPT_NAME}_[$$]" -p $prioNum "$2"
 	fi
-	printf "${BOLD}${3}%s${CLEARFORMAT}\n\n" "$2"
+	if "$isInteractive" && [ "$1" != "LogOnly" ]
+	then printf "${BOLD}${3}%s${CLRct}\n\n" "$2"
+	fi
 }
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-24] ##
+##-------------------------------------##
+_Use_WL_CmdHandlerLib_()
+{
+	[ ! -s "$WL_CmdHandlerLIB" ] && return 1
+	[ ! -s "$StuckCmdsCONFIG" ] && return 0
+	if ! grep -q '^USE_WL_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG" || \
+	   grep -q '^USE_WL_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+	then return 0
+	else return 1
+	fi
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-24] ##
+##-------------------------------------##
+_Use_NVRAM_CmdHandlerLib_()
+{
+    [ ! -s "$NVRAM_CmdHandlerLIB" ] && return 1
+    [ ! -s "$StuckCmdsCONFIG" ] && return 0
+	if ! grep -q '^USE_NVRAM_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG" || \
+	   grep -q '^USE_NVRAM_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+	then return 0
+	else return 1
+	fi
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_MoveToSharedLibsDir_()
+{
+    if [ ! -d "$SHARED_DIR" ]
+	then return 1
+	fi
+	if [ ! -d "$SHARED_LIBS_DIR" ]
+	then mkdir -p "$SHARED_LIBS_DIR"
+	fi
+	local scriptList='CRU_Cmd.sh CRU_CmdHandler.sh WL_CmdHandler.lib.sh NVRAM_CmdHandler.lib.sh'
+
+	for thescript in $scriptList
+	do
+		[ ! -s "${SHARED_DIR}/$thescript" ] && continue
+		if [ ! -s "${SHARED_LIBS_DIR}/$thescript" ] || \
+           ! cmp -s "${SHARED_DIR}/$thescript" "${SHARED_LIBS_DIR}/$thescript"
+		then
+            mv -f "${SHARED_DIR}/$thescript" "$SHARED_LIBS_DIR"
+            chmod 755 "${SHARED_LIBS_DIR}/$thescript"
+		fi
+	done
+}
+
+_MoveToSharedLibsDir_
+
+if _Use_WL_CmdHandlerLib_
+then . "$WL_CmdHandlerLIB"
+else WL_Cmd="$(which wl | head -n1)"
+fi
+
+if _Use_NVRAM_CmdHandlerLib_
+then . "$NVRAM_CmdHandlerLIB"
+else NVRAM_Cmd="$(which nvram | head -n1)"
+fi
+
+##----------------------------------------##
+## Modified by Martinski W. [2026-Oct-23] ##
+##----------------------------------------##
+[ -z "$($NVRAM_Cmd get odmpid)" ] && ROUTER_MODEL="$($NVRAM_Cmd get productid)" || ROUTER_MODEL="$($NVRAM_Cmd get odmpid)"
+ROUTER_MODEL="$(echo "$ROUTER_MODEL" | tr 'a-z' 'A-Z')"
+
+readonly LAN_IPaddr="$($NVRAM_Cmd get lan_ipaddr)"
+readonly branchxStr_TAG="[Branch: $SCRIPT_BRANCH]"
+readonly versionDev_TAG="${SCRIPT_VERSION}_${SCRIPT_VERSTAG}"
+readonly versionMod_TAG="$SCRIPT_VERSION on $ROUTER_MODEL"
 
 Firmware_Version_Check()
 {
-	if nvram get rc_support | grep -qF "am_addons"; then
-		return 0
-	else
-		return 1
+	if $NVRAM_Cmd get rc_support | grep -qF 'am_addons'
+	then return 0
+	else return 1
 	fi
 }
 
 ### Code for these functions inspired by https://github.com/Adamm00 - credit to @Adamm ###
+##----------------------------------------##
+## Modified by Martinski W. [2026-Oct-24] ##
+##----------------------------------------##
 Check_Lock()
 {
-	if [ -f "/tmp/$SCRIPT_NAME.lock" ]
+	local doExit=false
+
+	if [ -f "/tmp/${SCRIPT_NAME}.lock" ]
 	then
-		ageoflock=$(($(date +%s) - $(date +%s -r /tmp/$SCRIPT_NAME.lock)))
-		if [ "$ageoflock" -gt 600 ]  #10 minutes#
+		ageOfLock="$(($(date +'%s') - $(date +'%s' -r "/tmp/${SCRIPT_NAME}.lock")))"
+		if [ "$ageOfLock" -gt 600 ]  #10 minutes#
 		then
 			Print_Output true "Stale lock file found (>600 seconds old) - purging lock" "$ERR"
-			kill "$(sed -n '1p' /tmp/$SCRIPT_NAME.lock)" >/dev/null 2>&1
+			kill "$(sed -n '1p' "/tmp/${SCRIPT_NAME}.lock")" >/dev/null 2>&1
 			Clear_Lock
-			echo "$$" > "/tmp/$SCRIPT_NAME.lock"
+			echo "$$" > "/tmp/${SCRIPT_NAME}.lock"
 			return 0
 		else
-			Print_Output true "Lock file found (age: $ageoflock seconds) - stopping to prevent duplicate runs" "$ERR"
 			if [ $# -eq 0 ] || [ -z "$1" ]
 			then
-				exit 1
+				doExit=true
 			else
-				if [ "$1" = "webui" ]; then
+				if [ "$1" = "webui" ]
+				then
+					doExit=true
 					echo 'var ntpstatus = "LOCKED";' > /tmp/detect_ntpmerlin.js
-					exit 1
 				fi
-				return 1
 			fi
+			if "$doExit"
+			then
+				Print_Output true "Lock file found (age: $ageOfLock seconds) - stopping to prevent duplicate runs" "$ERR"
+				exit 1
+			fi
+			Print_Output true "Lock file found (age: $ageOfLock seconds)" "$WARN"
+			return 1
 		fi
 	else
-		echo "$$" > "/tmp/$SCRIPT_NAME.lock"
+		echo "$$" > "/tmp/${SCRIPT_NAME}.lock"
 		return 0
 	fi
 }
 
 Clear_Lock()
 {
-	rm -f "/tmp/$SCRIPT_NAME.lock" 2>/dev/null
+	rm -f "/tmp/${SCRIPT_NAME}.lock" 2>/dev/null
 	return 0
 }
 
@@ -240,37 +357,95 @@ Set_Version_Custom_Settings()
 	esac
 }
 
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_PromptForMountingModifiedCRU_()
+{
+    if [ ! -s "$CRU_Cmd_SH" ] || \
+       [ ! -s "$CRU_CmdHandlerSH" ]
+    then return 1   #No Files#
+    fi
+    if ! $CRU_CmdHandlerSH -checkEnable >/dev/null
+    then return 1   #Mounting is DISABLED#
+    fi
+    if $CRU_CmdHandlerSH -check >/dev/null
+    then return 0   #Already Mounted#
+    fi
+
+    if $CRU_CmdHandlerSH -status >/dev/null && \
+       $CRU_CmdHandlerSH -mount >/dev/null
+    then
+        Print_Output true "The modified CRU script [$CRU_Cmd_SH] was remounted." "$WARN"
+        return 0
+    fi
+
+    local retCode=1
+
+    printf "\n${BOLD} Would you like to mount a modified CRU script to handle"
+    printf "\n stuck 'nvram' commands that can happen when running the"
+    printf "\n original built-in 'cru' command? [Y/N]${CLRct} "
+    if ! _PromptYESorNO_
+    then return 1
+    fi
+
+    $CRU_CmdHandlerSH -enable >/dev/null
+    if $CRU_CmdHandlerSH -mount >/dev/null
+    then
+        retCode=0
+        Print_Output true "The modified CRU script [$CRU_Cmd_SH] is now MOUNTED." "$WARN"
+        Print_Output false "An entry was also added to the 'init-start' script to automatically mount the modified CRU script during every reboot." "$WARN"
+    else
+        retCode=1
+        Print_Output true "Unable to mount the modified CRU script [$CRU_Cmd_SH]." "$WARN"
+    fi
+
+    return "$retCode"
+}
+
 ##----------------------------------------##
 ## Modified by Martinski W. [2025-Jan-04] ##
 ##----------------------------------------##
 Update_Check()
 {
-	echo 'var updatestatus = "InProgress";' > "$SCRIPT_WEB_DIR/detect_update.js"
-	doupdate="false"
-	localver="$(grep "SCRIPT_VERSION=" "/jffs/scripts/$SCRIPT_NAME_LOWER" | grep -m1 -oE "$scriptVersRegExp")"
-	[ -n "$localver" ] && Set_Version_Custom_Settings local "$localver"
-	curl -fsL --retry 4 --retry-delay 5 "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" | grep -qF "jackyaz" || \
-	{ Print_Output true "404 error detected - stopping update" "$ERR"; return 1; }
-	serverver="$(curl -fsL --retry 4 --retry-delay 5 "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" | grep "SCRIPT_VERSION=" | grep -m1 -oE "$scriptVersRegExp")"
-	if [ "$localver" != "$serverver" ]
+	echo 'var updatestatus = "InProgress";' > "${SCRIPT_WEB_DIR}/detect_update.js"
+
+	tempFPathSHx="${TEMP_DIR}/${SCRIPT_NAME}.TMP.SH" ; rm -f "$tempFPathSHx"
+	if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$tempFPathSHx"
 	then
-		doupdate="version"
-		Set_Version_Custom_Settings server "$serverver"
-		echo 'var updatestatus = "'"$serverver"'";'  > "$SCRIPT_WEB_DIR/detect_update.js"
+		Print_Output true "$SCRIPT_NAME script was NOT updated. Download failed." "$ERR"
+		echo 'var updatestatus = "None";' > "${SCRIPT_WEB_DIR}/detect_update.js"
+		echo "false,$SCRIPT_VERSION,$SCRIPT_VERSION"
+		return 1
+	fi
+
+	getUpdate="false"
+	localVers="$(grep '^readonly SCRIPT_VERSION=' "$SCRIPT_FPATH" | grep -m1 -oE "$scriptVersRegExp")"
+	[ -n "$localVers" ] && Set_Version_Custom_Settings local "$localVers"
+	serverVer="$(grep '^readonly SCRIPT_VERSION=' "$tempFPathSHx" | grep -m1 -oE "$scriptVersRegExp")"
+
+	if [ -n "$serverVer" ] && [ "$localVers" != "$serverVer" ]
+	then
+		getUpdate="version"
+		Set_Version_Custom_Settings server "$serverVer"
+		echo 'var updatestatus = "'"$serverVer"'";'  > "${SCRIPT_WEB_DIR}/detect_update.js"
 	else
-		localmd5="$(md5sum "/jffs/scripts/$SCRIPT_NAME_LOWER" | awk '{print $1}')"
-		remotemd5="$(curl -fsL --retry 4 --retry-delay 5 "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" | md5sum | awk '{print $1}')"
-		if [ "$localmd5" != "$remotemd5" ]
+		localxMD5="$(md5sum "$SCRIPT_FPATH" | awk -F' ' '{print $1}')"
+		remoteMD5="$(md5sum "$tempFPathSHx" | awk -F' ' '{print $1}')"
+		if [ "$localxMD5" != "$remoteMD5" ]
 		then
-			doupdate="md5"
-			Set_Version_Custom_Settings server "$serverver-hotfix"
-			echo 'var updatestatus = "'"$serverver-hotfix"'";'  > "$SCRIPT_WEB_DIR/detect_update.js"
+			getUpdate="md5"
+			Set_Version_Custom_Settings server "${serverVer}-hotfix"
+			echo 'var updatestatus = "'"${serverVer}-hotfix"'";'  > "${SCRIPT_WEB_DIR}/detect_update.js"
 		fi
 	fi
-	if [ "$doupdate" = "false" ]; then
-		echo 'var updatestatus = "None";'  > "$SCRIPT_WEB_DIR/detect_update.js"
+	if [ "$getUpdate" = "false" ]
+	then
+		echo 'var updatestatus = "None";'  > "${SCRIPT_WEB_DIR}/detect_update.js"
 	fi
-	echo "$doupdate,$localver,$serverver"
+	rm -f "$tempFPathSHx"
+	echo "$getUpdate,$localVers,$serverVer"
+	return 0
 }
 
 ##----------------------------------------##
@@ -280,67 +455,79 @@ Update_Version()
 {
 	if [ $# -eq 0 ] || [ -z "$1" ]
 	then
-		updatecheckresult="$(Update_Check)"
-		isupdate="$(echo "$updatecheckresult" | cut -f1 -d',')"
-		localver="$(echo "$updatecheckresult" | cut -f2 -d',')"
-		serverver="$(echo "$updatecheckresult" | cut -f3 -d',')"
+		updateCheckResult="$(Update_Check)"
+		getUpdate="$(echo "$updateCheckResult" | cut -d',' -f1)"
+		localVers="$(echo "$updateCheckResult" | cut -d',' -f2)"
+		serverVer="$(echo "$updateCheckResult" | cut -d',' -f3)"
 
-		if [ "$isupdate" = "version" ]
+		if [ "$getUpdate" = "version" ]
 		then
-			Print_Output true "New version of $SCRIPT_NAME available - $serverver" "$PASS"
-		elif [ "$isupdate" = "md5" ]
+			Print_Output true "New version of $SCRIPT_NAME available - $serverVer" "$PASS"
+		elif [ "$getUpdate" = "md5" ]
 		then
-			Print_Output true "MD5 hash of $SCRIPT_NAME does not match - hotfix available - $serverver" "$PASS"
+			Print_Output true "MD5 hash of $SCRIPT_NAME does NOT match - hotfix available - $serverVer" "$PASS"
 		fi
 
-		if [ "$isupdate" != "false" ]
+		if [ "$getUpdate" != "false" ]
 		then
-			printf "\n${BOLD}Do you want to continue with the update? (y/n)${CLEARFORMAT}  "
-			read -r confirm
-			case "$confirm" in
-				y|Y)
-					printf "\n"
-					Update_File shared-jy.tar.gz
-					Update_File timeserverd
-					TIMESERVER_NAME="$(TimeServer check)"
-					if [ "$TIMESERVER_NAME" = "ntpd" ]
-					then
-						Update_File ntp.conf
-						Update_File S77ntpd
-					elif [ "$TIMESERVER_NAME" = "chronyd" ]
-					then
-						Update_File chrony.conf
-						Update_File S77chronyd
-					fi
+			printf "\n${BOLD}Do you want to continue with the update? [Y/N]${CLRct} "
+			if ! _PromptYESorNO_
+			then
+				echo
+				Clear_Lock
+				return 1
+			fi
 
-					Update_File ntpdstats_www.asp
-					Download_File "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" "/jffs/scripts/$SCRIPT_NAME_LOWER" && \
-					Print_Output true "$SCRIPT_NAME successfully updated" "$PASS"
-					chmod 0755 "/jffs/scripts/$SCRIPT_NAME_LOWER"
-					Set_Version_Custom_Settings local "$serverver"
-					Set_Version_Custom_Settings server "$serverver"
-					Clear_Lock
-					PressEnter
-					exec "$0"
-					exit 0
-				;;
-				*)
-					printf "\n"
-					Clear_Lock
-					return 1
-				;;
-			esac
+			if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$SCRIPT_FPATH"
+			then
+				Print_Output true "$SCRIPT_NAME script file was NOT updated. Download failed." "$ERR"
+				Clear_Lock
+				return 1
+			fi
+			chmod 755 "$SCRIPT_FPATH"
+
+			Update_File shared-jy.tar.gz
+			Update_File ntpdstats_www.asp
+			Update_File timeserverd
+			TIMESERVER_NAME="$(TimeServer check)"
+			if [ "$TIMESERVER_NAME" = "ntpd" ]
+			then
+				Update_File ntp.conf
+				Update_File S77ntpd
+			elif [ "$TIMESERVER_NAME" = "chronyd" ]
+			then
+				Update_File chrony.conf
+				Update_File S77chronyd
+			fi
+			_PromptForMountingModifiedCRU_
+
+			Print_Output true "$SCRIPT_NAME successfully updated" "$PASS"
+			Set_Version_Custom_Settings local "$serverVer"
+			Set_Version_Custom_Settings server "$serverVer"
+			Clear_Lock
+			PressEnter
+			exec "$0"
+			exit 0
 		else
-			Print_Output true "No updates available - latest is $localver" "$WARN"
+			Print_Output true "No updates available - latest is $localVers" "$WARN"
 			Clear_Lock
 		fi
 	fi
 
 	if [ "$1" = "force" ]
 	then
-		serverver="$(curl -fsL --retry 4 --retry-delay 5 "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" | grep "SCRIPT_VERSION=" | grep -m1 -oE "$scriptVersRegExp")"
-		Print_Output true "Downloading latest version ($serverver) of $SCRIPT_NAME" "$PASS"
+		if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$SCRIPT_FPATH"
+		then
+			Print_Output true "$SCRIPT_NAME script file was NOT updated. Download failed." "$ERR"
+			Clear_Lock
+			return 1
+		fi
+		chmod 755 "$SCRIPT_FPATH"
+		serverVer="$(grep '^readonly SCRIPT_VERSION=' "$SCRIPT_FPATH" | grep -m1 -oE "$scriptVersRegExp")"
+		Print_Output true "Downloaded the latest version ($serverVer) of $SCRIPT_NAME" "$PASS"
+
 		Update_File shared-jy.tar.gz
+		Update_File ntpdstats_www.asp
 		Update_File timeserverd
 		TIMESERVER_NAME="$(TimeServer check)"
 		if [ "$TIMESERVER_NAME" = "ntpd" ]
@@ -352,12 +539,11 @@ Update_Version()
 			Update_File chrony.conf
 			Update_File S77chronyd
 		fi
-		Update_File ntpdstats_www.asp
-		Download_File "$SCRIPT_REPO/$SCRIPT_NAME_LOWER.sh" "/jffs/scripts/$SCRIPT_NAME_LOWER" && \
+		_PromptForMountingModifiedCRU_
+
 		Print_Output true "$SCRIPT_NAME successfully updated" "$PASS"
-		chmod 0755 "/jffs/scripts/$SCRIPT_NAME_LOWER"
-		Set_Version_Custom_Settings local "$serverver"
-		Set_Version_Custom_Settings server "$serverver"
+		Set_Version_Custom_Settings local "$serverVer"
+		Set_Version_Custom_Settings server "$serverVer"
 		Clear_Lock
 		if [ $# -lt 2 ] || [ -z "$2" ]
 		then
@@ -395,10 +581,15 @@ Update_File()
 {
 	if [ "$1" = "S77ntpd" ] || [ "$1" = "S77chronyd" ]
 	then
-		rm -f "$SCRIPT_DIR"/S77*d
-		srvceFile="$SCRIPT_DIR/$1"
-		Download_File "$SCRIPT_REPO/$1" "$srvceFile"
-		if ! diff -q "$srvceFile" "/opt/etc/init.d/$1" >/dev/null 2>&1
+		tempFileSRVC="${TEMP_DIR}/${1}.TMP.$$.SRVC" ; rm -f "$tempFileSRVC"
+		if ! Download_File "$SCRIPT_REPO" "$1" "$tempFileSRVC"
+        then
+			Print_Output true "The service file [$1] was NOT updated. Download failed." "$ERR"
+			return 1
+        fi
+		rm -f "${SCRIPT_DIR}/"S77*d
+		mv -f "$tempFileSRVC" "${SCRIPT_DIR}/$1"
+		if ! diff -q "${SCRIPT_DIR}/$1" "/opt/etc/init.d/$1" >/dev/null 2>&1
 		then
 			Print_Output true "New version of $1 downloaded" "$PASS"
 			TimeServer_Customise
@@ -407,86 +598,121 @@ Update_File()
 		fi
 	elif [ "$1" = "ntp.conf" ] || [ "$1" = "chrony.conf" ]
 	then
-		tmpfile="/tmp/$1"
-		Download_File "$SCRIPT_REPO/$1" "$tmpfile"
-		if [ ! -f "$SCRIPT_STORAGE_DIR/$1" ]
+		tempFileCONF="${TEMP_DIR}/${1}.TMP.$$.CONF" ; rm -f "$tempFileCONF"
+		if ! Download_File "$SCRIPT_REPO" "$1" "$tempFileCONF"
+        then
+			Print_Output true "The configuration file [$1] was NOT updated. Download failed." "$ERR"
+			return 1
+        fi
+		if [ ! -f "${SCRIPT_STORAGE_DIR}/$1" ]
 		then
-			Download_File "$SCRIPT_REPO/$1" "$SCRIPT_STORAGE_DIR/$1.default"
-			Download_File "$SCRIPT_REPO/$1" "$SCRIPT_STORAGE_DIR/$1"
-			Print_Output true "$SCRIPT_STORAGE_DIR/$1 does not exist, downloading now." "$PASS"
-		elif [ -f "$SCRIPT_STORAGE_DIR/$1.default" ]
+			Print_Output true "${SCRIPT_STORAGE_DIR}/$1 did not exist, downloaded now." "$PASS"
+			cp -fp "$tempFileCONF" "${SCRIPT_STORAGE_DIR}/$1"
+			cp -fp "$tempFileCONF" "${SCRIPT_STORAGE_DIR}/${1}.default"
+		elif [ -f "${SCRIPT_STORAGE_DIR}/${1}.default" ]
 		then
-			if ! diff -q "$tmpfile" "$SCRIPT_STORAGE_DIR/$1.default" >/dev/null 2>&1
+			if ! diff -q "$tempFileCONF" "${SCRIPT_STORAGE_DIR}/${1}.default" >/dev/null 2>&1
 			then
-				Download_File "$SCRIPT_REPO/$1" "$SCRIPT_STORAGE_DIR/$1.default"
-				Print_Output true "New default version of $1 downloaded to $SCRIPT_STORAGE_DIR/$1.default, please compare against your $SCRIPT_STORAGE_DIR/$1" "$PASS"
+				mv -f "$tempFileCONF" "${SCRIPT_STORAGE_DIR}/${1}.default"
+				Print_Output true "New default version of $1 downloaded to ${SCRIPT_STORAGE_DIR}/${1}.default, please compare against your ${SCRIPT_STORAGE_DIR}/$1" "$PASS"
 			fi
 		else
-			Download_File "$SCRIPT_REPO/$1" "$SCRIPT_STORAGE_DIR/$1.default"
-			Print_Output true "$SCRIPT_STORAGE_DIR/$1.default does not exist, downloading now. Please compare against your $SCRIPT_STORAGE_DIR/$1" "$PASS"
+			mv -f "$tempFileCONF" "${SCRIPT_STORAGE_DIR}/${1}.default"
+			Print_Output true "${SCRIPT_STORAGE_DIR}/${1}.default did not exist, downloaded now. Please compare against your ${SCRIPT_STORAGE_DIR}/$1" "$PASS"
 		fi
-		rm -f "$tmpfile"
+		rm -f "$tempFileCONF"
 	elif [ "$1" = "ntpdstats_www.asp" ]
 	then
-		tmpfile="/tmp/$1"
-		if [ -f "$SCRIPT_DIR/$1" ]
+		tempFileASP="${TEMP_DIR}/${1}.TMP.$$.ASP" ; rm -f "$tempFileASP"
+		if [ -s "${SCRIPT_DIR}/$1" ]
 		then
-			Download_File "$SCRIPT_REPO/$1" "$tmpfile"
-			if ! diff -q "$tmpfile" "$SCRIPT_DIR/$1" >/dev/null 2>&1
+			if ! Download_File "$SCRIPT_REPO" "$1" "$tempFileASP"
 			then
-				Get_WebUI_Page "$SCRIPT_DIR/$1"
+				Print_Output true "The WebUI file [$1] was NOT updated. Download failed." "$ERR"
+				return 1
+			fi
+			if ! diff -q "$tempFileASP" "${SCRIPT_DIR}/$1" >/dev/null 2>&1
+			then
+				Get_WebUI_Page "${SCRIPT_DIR}/$1"
 				sed -i "\\~$MyWebPage~d" "$TEMP_MENU_TREE"
-				rm -f "$SCRIPT_WEBPAGE_DIR/$MyWebPage" 2>/dev/null
-				Download_File "$SCRIPT_REPO/$1" "$SCRIPT_DIR/$1"
+				rm -f "${SCRIPT_WEBPAGE_DIR}/$MyWebPage" 2>/dev/null
+				mv -f "$tempFileASP" "${SCRIPT_DIR}/$1"
+				chmod 644 "${SCRIPT_DIR}/$1"
 				Print_Output true "New version of $1 downloaded" "$PASS"
 				Mount_WebUI
 			fi
-			rm -f "$tmpfile"
+			rm -f "$tempFileASP"
 		else
-			Download_File "$SCRIPT_REPO/$1" "$SCRIPT_DIR/$1"
+			if ! Download_File "$SCRIPT_REPO" "$1" "${SCRIPT_DIR}/$1"
+			then
+				Print_Output true "The WebUI file [$1] was NOT updated. Download failed." "$ERR"
+				return 1
+			fi
 			Print_Output true "New version of $1 downloaded" "$PASS"
 			Mount_WebUI
 		fi
 	elif [ "$1" = "timeserverd" ]
 	then
-		tmpfile="/tmp/$1"
-		if [ -f "$SCRIPT_DIR/$1" ]
+		tempFileSRVR="${TEMP_DIR}/${1}.TMP.$$.SRVR" ; rm -f "$tempFileSRVR"
+		if [ -s "${SCRIPT_DIR}/$1" ]
 		then
-			Download_File "$SCRIPT_REPO/$1" "$tmpfile"
-			if ! diff -q "$tmpfile" "$SCRIPT_DIR/$1" >/dev/null 2>&1
+			if ! Download_File "$SCRIPT_REPO" "$1" "$tempFileSRVR"
 			then
-				Download_File "$SCRIPT_REPO/$1" "$SCRIPT_DIR/$1"
-				chmod 0755 "$SCRIPT_DIR/$1"
+				Print_Output true "The service file [$1] was NOT updated. Download failed." "$ERR"
+				return 1
+			fi
+			if ! diff -q "$tempFileSRVR" "${SCRIPT_DIR}/$1" >/dev/null 2>&1
+			then
+				mv -f "$tempFileSRVR" "${SCRIPT_DIR}/$1"
+				chmod 0755 "${SCRIPT_DIR}/$1"
 				Print_Output true "New version of $1 downloaded" "$PASS"
 				TimeServer_Customise
 			fi
-			rm -f "$tmpfile"
+			rm -f "$tempFileSRVR"
 		else
-			Download_File "$SCRIPT_REPO/$1" "$SCRIPT_DIR/$1"
-			chmod 0755 "$SCRIPT_DIR/$1"
+			if ! Download_File "$SCRIPT_REPO" "$1" "${SCRIPT_DIR}/$1"
+			then
+				Print_Output true "The service file [$1] was NOT updated. Download failed." "$ERR"
+				return 1
+			fi
+			chmod 0755 "${SCRIPT_DIR}/$1"
 			Print_Output true "New version of $1 downloaded" "$PASS"
 			TimeServer_Customise
 		fi
 	elif [ "$1" = "shared-jy.tar.gz" ]
 	then
-		if [ ! -f "$SHARED_DIR/${1}.md5" ]
+		tempFileMD5="${TEMP_DIR}/${1}.TMP.$$.MD5" ; rm -f "$tempFileMD5"
+		if ! Download_File "$SHARED_REPO" "${1}.md5" "$tempFileMD5"
 		then
-			Download_File "$SHARED_REPO/$1" "$SHARED_DIR/$1"
-			Download_File "$SHARED_REPO/${1}.md5" "$SHARED_DIR/${1}.md5"
-			tar -xzf "$SHARED_DIR/$1" -C "$SHARED_DIR"
-			rm -f "$SHARED_DIR/$1"
+			Print_Output true "Download failed for shared archive file [$1]" "$ERR"
+			return 1
+		fi
+		if [ ! -s "${SHARED_DIR}/${1}.md5" ] || \
+		   [ "$(cat "${SHARED_DIR}/${1}.md5")" != "$(cat "$tempFileMD5")" ]
+		then
+			if ! Download_File "$SHARED_REPO" "$1" "${SHARED_DIR}/$1"
+			then
+				rm -f "$tempFileMD5"
+				Print_Output true "Download failed for shared archive file [$1]" "$ERR"
+				return 1
+			fi
+			if tar -xzf "${SHARED_DIR}/$1" -C "$SHARED_DIR"
+			then
+				mv -f "$tempFileMD5" "${SHARED_DIR}/${1}.md5"
+				chmod 644 "${SHARED_DIR}/${1}.md5"
+			else
+				rm -f "$tempFileMD5" "${SHARED_DIR}/$1"
+				Print_Output true "Download failed for shared archive file [$1]" "$ERR"
+				return 1
+			fi
+			rm -f "${SHARED_DIR}/$1"
+			_MoveToSharedLibsDir_
+			_CheckStuckCmdsConfig_
 			Print_Output true "New version of $1 downloaded" "$PASS"
 		else
-			localmd5="$(cat "$SHARED_DIR/${1}.md5")"
-			remotemd5="$(curl -fsL --retry 4 --retry-delay 5 "$SHARED_REPO/${1}.md5")"
-			if [ "$localmd5" != "$remotemd5" ]
-			then
-				Download_File "$SHARED_REPO/$1" "$SHARED_DIR/$1"
-				Download_File "$SHARED_REPO/${1}.md5" "$SHARED_DIR/${1}.md5"
-				tar -xzf "$SHARED_DIR/$1" -C "$SHARED_DIR"
-				rm -f "$SHARED_DIR/$1"
-				Print_Output true "New version of $1 downloaded" "$PASS"
-			fi
+			_MoveToSharedLibsDir_
+			_CheckStuckCmdsConfig_
+			rm -f "$tempFileMD5"
 		fi
 	else
 		return 1
@@ -500,6 +726,17 @@ Validate_Number()
 	else
 		return 1
 	fi
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Aug-20] ##
+##-------------------------------------##
+_DOStoUNIX_()
+{
+    if [ $# -eq 0 ] || [ -z "$1" ] || [ ! -s "$1" ]
+    then return 1 ; fi
+    if grep -q "$(printf '\r\n')" "$1" 2>/dev/null
+    then dos2unix "$1" ; fi
 }
 
 ##----------------------------------------##
@@ -586,6 +823,10 @@ Create_Dirs()
 		mkdir -p "$SHARED_DIR"
 	fi
 
+	if [ ! -d "$SHARED_LIBS_DIR" ]; then
+		mkdir -p "$SHARED_LIBS_DIR"
+	fi
+
 	if [ ! -d "$SCRIPT_WEBPAGE_DIR" ]; then
 		mkdir -p "$SCRIPT_WEBPAGE_DIR"
 	fi
@@ -601,21 +842,24 @@ Create_Dirs()
 	fi
 }
 
+##----------------------------------------##
+## Modified by Martinski W. [2026-Oct-25] ##
+##----------------------------------------##
 Create_Symlinks()
 {
 	rm -rf "${SCRIPT_WEB_DIR:?}/"* 2>/dev/null
 
-	ln -s /tmp/detect_ntpmerlin.js "$SCRIPT_WEB_DIR/detect_ntpmerlin.js" 2>/dev/null
-	ln -s "$SCRIPT_STORAGE_DIR/ntpstatstext.js" "$SCRIPT_WEB_DIR/ntpstatstext.js" 2>/dev/null
-	ln -s "$SCRIPT_STORAGE_DIR/lastx.csv" "$SCRIPT_WEB_DIR/lastx.htm" 2>/dev/null
+	ln -sf /tmp/detect_ntpmerlin.js "${SCRIPT_WEB_DIR}/detect_ntpmerlin.js" 2>/dev/null
+	ln -sf "${SCRIPT_STORAGE_DIR}/ntpstatstext.js" "${SCRIPT_WEB_DIR}/ntpstatstext.js" 2>/dev/null
+	ln -sf "${SCRIPT_STORAGE_DIR}/lastx.csv" "${SCRIPT_WEB_DIR}/lastx.htm" 2>/dev/null
 
-	ln -s "$SCRIPT_CONF" "$SCRIPT_WEB_DIR/config.htm" 2>/dev/null
+	ln -sf "$SCRIPT_CONF" "${SCRIPT_WEB_DIR}/config.htm" 2>/dev/null
 
-	ln -s "$CSV_OUTPUT_DIR" "$SCRIPT_WEB_DIR/csv" 2>/dev/null
+	[ ! -L "${SCRIPT_WEB_DIR}/csv" ] && \
+	ln -snf "$CSV_OUTPUT_DIR" "${SCRIPT_WEB_DIR}/csv" 2>/dev/null
 
-	if [ ! -d "$SHARED_WEB_DIR" ]; then
-		ln -s "$SHARED_DIR" "$SHARED_WEB_DIR" 2>/dev/null
-	fi
+	[ ! -L "$SHARED_WEB_DIR" ] && \
+	ln -snf "$SHARED_DIR" "$SHARED_WEB_DIR" 2>/dev/null
 }
 
 ##-------------------------------------##
@@ -654,9 +898,10 @@ Conf_Exists()
 {
 	if [ -s "$SCRIPT_CONF" ]
 	then
-		dos2unix "$SCRIPT_CONF"
 		chmod 0644 "$SCRIPT_CONF"
+		_DOStoUNIX_ "$SCRIPT_CONF"
 		sed -i -e 's/"//g' "$SCRIPT_CONF"
+
 		if grep -q "OUTPUTDATAMODE" "$SCRIPT_CONF"; then
 			sed -i '/OUTPUTDATAMODE/d;' "$SCRIPT_CONF"
 		fi
@@ -688,6 +933,7 @@ Conf_Exists()
 		   echo "LASTXRESULTS=10"
 		   echo "JFFS_MSGLOGTIME=0"
 		} > "$SCRIPT_CONF"
+		chmod 0644 "$SCRIPT_CONF"
 		return 1
 	fi
 }
@@ -747,7 +993,7 @@ Auto_DNSMASQ()
 			if [ -s /jffs/configs/dnsmasq.conf.add ]
 			then
 				STARTUPLINECOUNT="$(grep -c '# '"$SCRIPT_NAME" /jffs/configs/dnsmasq.conf.add)"
-				STARTUPLINECOUNTEX="$(grep -cx "dhcp-option=lan,42,$(nvram get lan_ipaddr)"' # '"$SCRIPT_NAME" /jffs/configs/dnsmasq.conf.add)"
+				STARTUPLINECOUNTEX="$(grep -cx "dhcp-option=lan,42,$LAN_IPaddr"' # '"$SCRIPT_NAME" /jffs/configs/dnsmasq.conf.add)"
 
 				if [ "$STARTUPLINECOUNT" -gt 1 ] || { [ "$STARTUPLINECOUNTEX" -eq 0 ] && [ "$STARTUPLINECOUNT" -gt 0 ]; }
 				then
@@ -757,14 +1003,14 @@ Auto_DNSMASQ()
 				then
 					{
 					  echo
-					  echo "dhcp-option=lan,42,$(nvram get lan_ipaddr)"' # '"$SCRIPT_NAME"
+					  echo "dhcp-option=lan,42,$LAN_IPaddr"' # '"$SCRIPT_NAME"
 					} >> /jffs/configs/dnsmasq.conf.add
 					service restart_dnsmasq >/dev/null 2>&1
 				fi
 			else
 				{
 				  echo
-				  echo "dhcp-option=lan,42,$(nvram get lan_ipaddr)"' # '"$SCRIPT_NAME"
+				  echo "dhcp-option=lan,42,$LAN_IPaddr"' # '"$SCRIPT_NAME"
 				} >> /jffs/configs/dnsmasq.conf.add
 				service restart_dnsmasq >/dev/null 2>&1
 			fi
@@ -913,30 +1159,30 @@ Auto_Cron()
 	local theScriptFilePath="/jffs/scripts/$SCRIPT_NAME_LOWER"
 	case $1 in
 		create)
-			STARTUPLINECOUNT="$(cru l | grep -c "#${SCRIPT_NAME}#")"
+			STARTUPLINECOUNT="$(eval "$cronListCmd" | grep -c "#${SCRIPT_NAME}#")"
 			if [ "$STARTUPLINECOUNT" -gt 0 ]
 			then
 				cru d "${SCRIPT_NAME}"
 			fi
 
-			STARTUPLINECOUNTGEN="$(cru l | grep -c "${SCRIPT_NAME}_generate")"
-			STARTUPLINECOUNTEXGEN="$(cru l | grep "${SCRIPT_NAME}_generate" | grep -c "^[*]/10 [*] [*]")"
+			STARTUPLINECOUNTGEN="$(eval "$cronListCmd" | grep -c "${SCRIPT_NAME}_generate")"
+			STARTUPLINECOUNTEXGEN="$(eval "$cronListCmd" | grep "${SCRIPT_NAME}_generate" | grep -c "^[*]/10 [*] [*]")"
 			if [ "$STARTUPLINECOUNTGEN" -gt 0 ] && [ "$STARTUPLINECOUNTEXGEN" -eq 0 ]
 			then
 				cru d "${SCRIPT_NAME}_generate"
-				STARTUPLINECOUNTGEN="$(cru l | grep -c "${SCRIPT_NAME}_generate")"
+				STARTUPLINECOUNTGEN="$(eval "$cronListCmd" | grep -c "${SCRIPT_NAME}_generate")"
 			fi
 			if [ "$STARTUPLINECOUNTGEN" -eq 0 ]
 			then
 				cru a "${SCRIPT_NAME}_generate" "*/10 * * * * $theScriptFilePath generate"
 			fi
 
-			STARTUPLINECOUNTTRIM="$(cru l | grep -c "${SCRIPT_NAME}_trimDB")"
-			STARTUPLINECOUNTEXTRIM="$(cru l | grep "${SCRIPT_NAME}_trimDB" | grep -c "^$defTrimDB_Mins $defTrimDB_Hour [*] [*]")"
+			STARTUPLINECOUNTTRIM="$(eval "$cronListCmd" | grep -c "${SCRIPT_NAME}_trimDB")"
+			STARTUPLINECOUNTEXTRIM="$(eval "$cronListCmd" | grep "${SCRIPT_NAME}_trimDB" | grep -c "^$defTrimDB_Mins $defTrimDB_Hour [*] [*]")"
 			if [ "$STARTUPLINECOUNTTRIM" -gt 0 ] && [ "$STARTUPLINECOUNTEXTRIM" -eq 0 ]
 			then
 				cru d "${SCRIPT_NAME}_trimDB"
-				STARTUPLINECOUNTTRIM="$(cru l | grep -c "${SCRIPT_NAME}_trimDB")"
+				STARTUPLINECOUNTTRIM="$(eval "$cronListCmd" | grep -c "${SCRIPT_NAME}_trimDB")"
 			fi
 			if [ "$STARTUPLINECOUNTTRIM" -eq 0 ]
 			then
@@ -944,17 +1190,17 @@ Auto_Cron()
 			fi
 		;;
 		delete)
-			STARTUPLINECOUNT="$(cru l | grep -c "#${SCRIPT_NAME}#")"
+			STARTUPLINECOUNT="$(eval "$cronListCmd" | grep -c "#${SCRIPT_NAME}#")"
 			if [ "$STARTUPLINECOUNT" -gt 0 ]
 			then
 				cru d "$SCRIPT_NAME"
 			fi
-			STARTUPLINECOUNTGEN="$(cru l | grep -c "#${SCRIPT_NAME}_generate#")"
+			STARTUPLINECOUNTGEN="$(eval "$cronListCmd" | grep -c "#${SCRIPT_NAME}_generate#")"
 			if [ "$STARTUPLINECOUNTGEN" -gt 0 ]
 			then
 				cru d "${SCRIPT_NAME}_generate"
 			fi
-			STARTUPLINECOUNTTRIM="$(cru l | grep -c "#${SCRIPT_NAME}_trimDB#")"
+			STARTUPLINECOUNTTRIM="$(eval "$cronListCmd" | grep -c "#${SCRIPT_NAME}_trimDB#")"
 			if [ "$STARTUPLINECOUNTTRIM" -gt 0 ]
 			then
 				cru d "${SCRIPT_NAME}_trimDB"
@@ -964,10 +1210,59 @@ Auto_Cron()
 }
 
 ##----------------------------------------##
-## Modified by Martinski W. [2025-Jan-04] ##
+## Modified by Martinski W. [2026-Sep-05] ##
 ##----------------------------------------##
 Download_File()
-{ /usr/sbin/curl -LSs --retry 4 --retry-delay 5 --retry-connrefused "$1" -o "$2" ; }
+{
+   if [ $# -lt 3 ] || [ -z "$1" ] || [ -z "$2" ] || [ -z "$3" ]
+   then return 1
+   fi
+   local srcFilePathURL="${1}/$2"
+   local tempFilePathDL="${TEMP_DIR}/${2}.DL.$$.TMP"
+   local theDestFName="$2"  theDestFPath="$3"
+   local logMsgStr  theMsgStr
+   local curlRetCode  returnCODE  statusSTRx  httpStatusSTR
+
+   rm -f "$tempFilePathDL"
+   printf '' > "$curlErrLogFile"
+   printf '' > "$curlTmpLogFile"
+
+   curl -LSs --retry 3 --retry-delay 5 --retry-connrefused \
+   --connect-timeout 30 --max-time 60 \
+   -w "${curlHTTPstatusStr}: %{http_code}\n" --stderr "$curlErrLogFile" \
+   "$srcFilePathURL" --output "$tempFilePathDL" >> "$curlTmpLogFile"
+   curlRetCode="$?"
+
+   returnCODE="$curlRetCode"
+   statusSTRx="Curl Status Code: $curlRetCode"
+   httpStatusSTR="$(grep -oE "${curlHTTPstatusStr}: [4-5][0-9]{2,}" "$curlTmpLogFile")"
+
+   if [ "$curlRetCode" -eq 0 ] && \
+      [ -z "$httpStatusSTR" ] && [ -s "$tempFilePathDL" ]
+   then
+       mv -f "$tempFilePathDL" "$theDestFPath"
+       [ "${theDestFName##*.}" != 'gz' ] && dos2unix "$theDestFPath"
+       chmod 644 "$theDestFPath"
+   else
+       if [ "$curlRetCode" -eq 0 ] && [ -n "$httpStatusSTR" ]
+       then
+           returnCODE="$(echo "$httpStatusSTR" | awk -F' ' '{print $2}')"
+           statusSTRx="HTTP Status Code: $returnCODE"
+       fi
+       if [ -s "$curlErrLogFile" ] && "$isInteractive"
+       then echo ; cat "$curlErrLogFile"
+       fi
+       logMsgStr="**ERROR**: Unable to download the file [$theDestFName] [${statusSTRx}]"
+       theMsgStr="\n${REDct}**ERROR**${CLRct}: Unable to download the file [$theDestFName] [${MGNTct}${statusSTRx}${CLRct}]\n"
+
+       _PrintMsg_ "$theMsgStr"
+       Print_Output LogOnly "$logMsgStr" "$ERR"
+       rm -f "$tempFilePathDL"
+   fi
+
+   rm -f "$curlErrLogFile" "$curlTmpLogFile"
+   return "$returnCODE"
+}
 
 NTP_Redirect()
 {
@@ -975,9 +1270,9 @@ NTP_Redirect()
 		create)
 			for ACTION in -D -I
 			do
-				iptables -t nat "$ACTION" PREROUTING -i br0 -p udp --dport 123 -j DNAT --to "$(nvram get lan_ipaddr)" 2>/dev/null
-				iptables -t nat "$ACTION" PREROUTING -i br0 -p tcp --dport 123 -j DNAT --to "$(nvram get lan_ipaddr)" 2>/dev/null
-				
+				iptables -t nat "$ACTION" PREROUTING -i br0 -p udp --dport 123 -j DNAT --to "$LAN_IPaddr" 2>/dev/null
+				iptables -t nat "$ACTION" PREROUTING -i br0 -p tcp --dport 123 -j DNAT --to "$LAN_IPaddr" 2>/dev/null
+
 				## drop attempts for clients trying to avoid redirect ##
 				if [ "$ACTION" = "-I" ]
 				then
@@ -990,19 +1285,18 @@ NTP_Redirect()
 				fi
 				ip6tables "$ACTION" FORWARD -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
 				ip6tables "$ACTION" FORWARD -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
-				##
 			done
 			Auto_DNSMASQ create 2>/dev/null
 		;;
 		delete)
-			iptables -t nat -D PREROUTING -i br0 -p udp --dport 123 -j DNAT --to "$(nvram get lan_ipaddr)" 2>/dev/null
-			iptables -t nat -D PREROUTING -i br0 -p tcp --dport 123 -j DNAT --to "$(nvram get lan_ipaddr)" 2>/dev/null
-			
+			iptables -t nat -D PREROUTING -i br0 -p udp --dport 123 -j DNAT --to "$LAN_IPaddr" 2>/dev/null
+			iptables -t nat -D PREROUTING -i br0 -p tcp --dport 123 -j DNAT --to "$LAN_IPaddr" 2>/dev/null
+
 			iptables -D FORWARD -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
 			iptables -D FORWARD -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
 			ip6tables -D FORWARD -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
 			ip6tables -D FORWARD -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
-			
+
 			Auto_DNSMASQ delete 2>/dev/null
 		;;
 	esac
@@ -1010,7 +1304,7 @@ NTP_Redirect()
 
 NTP_Firmware_Check()
 {
-	ENABLED_NTPD="$(nvram get ntpd_enable)"
+	ENABLED_NTPD="$($NVRAM_Cmd get ntpd_enable)"
 	if ! Validate_Number "$ENABLED_NTPD"; then ENABLED_NTPD=0; fi
 	
 	if [ "$ENABLED_NTPD" -eq 1 ]
@@ -1077,15 +1371,14 @@ Get_WebUI_Page()
 	done
 }
 
-### function based on @dave14305's FlexQoS webconfigpage function ###
 ##----------------------------------------##
 ## Modified by Martinski W. [2025-Feb-15] ##
 ##----------------------------------------##
 Get_WebUI_URL()
 {
-	local urlPage  urlProto  urlDomain  urlPort  lanPort
+	local urlPage  urlProto  lanDomain  urlDomain  lanPort  urlPort
 
-	if [ ! -f "$TEMP_MENU_TREE" ]
+	if [ ! -s "$TEMP_MENU_TREE" ]
 	then
 		echo "**ERROR**: WebUI page NOT mounted"
 		return 1
@@ -1093,18 +1386,22 @@ Get_WebUI_URL()
 
 	urlPage="$(sed -nE "/$SCRIPT_NAME/ s/.*url\: \"(user[0-9]+\.asp)\".*/\1/p" "$TEMP_MENU_TREE")"
 
-	if [ "$(nvram get http_enable)" -eq 1 ]; then
+	if [ "$($NVRAM_Cmd get http_enable)" -eq 1 ]
+	then
 		urlProto="https"
 	else
 		urlProto="http"
 	fi
-	if [ -n "$(nvram get lan_domain)" ]; then
-		urlDomain="$(nvram get lan_hostname).$(nvram get lan_domain)"
+
+	lanDomain="$($NVRAM_Cmd get lan_domain)"
+	if [ -z "$lanDomain" ]
+	then
+		urlDomain="$LAN_IPaddr"
 	else
-		urlDomain="$(nvram get lan_ipaddr)"
+		urlDomain="$($NVRAM_Cmd get lan_hostname).$lanDomain"
 	fi
 
-	lanPort="$(nvram get ${urlProto}_lanport)"
+	lanPort="$($NVRAM_Cmd get "${urlProto}_lanport")"
 	if [ "$lanPort" -eq 80 ] || [ "$lanPort" -eq 443 ]
 	then
 		urlPort=""
@@ -1211,10 +1508,19 @@ _CheckFor_WebGUI_Page_()
 ##----------------------------------------##
 TimeServer_Customise()
 {
-	local TIMESERVER_ID  initTimeServerPath
+	local timeServer_ID  timeServer_FN  initTimeServerPath  tempTimeServerPath
 
-	TIMESERVER_ID="$(TimeServer check)"
-	initTimeServerPath="/opt/etc/init.d/S77$TIMESERVER_ID"
+	timeServer_ID="$(TimeServer check)"
+	timeServer_FN="S77$timeServer_ID"
+	initTimeServerPath="/opt/etc/init.d/$timeServer_FN"
+	tempTimeServerPath="${TEMP_DIR}/${timeServer_FN}.TMP.$$.SRVC"
+	rm -f "$tempTimeServerPath"
+
+	if ! Download_File "$SCRIPT_REPO" "$timeServer_FN" "$tempTimeServerPath"
+	then
+		Print_Output true "$timeServer_FN file was NOT updated. Download failed." "$ERR"
+		return 1
+	fi
 
 	if [ -f /opt/etc/init.d/S77ntpd ]
 	then
@@ -1229,15 +1535,15 @@ TimeServer_Customise()
 		rm -f /opt/etc/init.d/S77chronyd
 	fi
 
-	Download_File "$SCRIPT_REPO/S77$TIMESERVER_ID" "$initTimeServerPath"
+	mv -f "$tempTimeServerPath" "$initTimeServerPath"
 	chmod a+x "$initTimeServerPath"
 
-	if [ "$TIMESERVER_ID" = "chronyd" ]
+	if [ "$timeServer_ID" = "chronyd" ]
 	then
 		mkdir -p /opt/var/lib/chrony
 		mkdir -p /opt/var/run/chrony
-		chmod -R 770 /opt/var/lib/chrony
-		chmod -R 770 /opt/var/run/chrony
+		chmod 770 /opt/var/lib/chrony
+		chmod 770 /opt/var/run/chrony
 		chown -R nobody:nobody /opt/var/lib/chrony
 		chown -R nobody:nobody /opt/var/run/chrony
 		[ ! -L /opt/etc/passwd ] && \
@@ -1261,7 +1567,7 @@ TimeServer_ServiceCheck()
     "$runFullCheck" && Entware_Ready
     TIMESERVER_ID="$(TimeServer check)"
     initTimeServerPath="/opt/etc/init.d/S77$TIMESERVER_ID"
-    saveTimeServerPath="$SCRIPT_DIR/S77$TIMESERVER_ID"
+    saveTimeServerPath="${SCRIPT_DIR}/S77$TIMESERVER_ID"
 
     if "$runFullCheck" || [ ! -s "$saveTimeServerPath" ]
     then
@@ -2000,7 +2306,7 @@ _SQLCheckDBLogFileSize_()
    if [ "$(_GetFileSize_ "$sqlDBLogFilePath")" -gt "$sqlDBLogFileSize" ]
    then
        cp -fp "$sqlDBLogFilePath" "${sqlDBLogFilePath}.BAK"
-       echo -n > "$sqlDBLogFilePath"
+       printf '' > "$sqlDBLogFilePath"
    fi
 }
 
@@ -2046,7 +2352,7 @@ _ApplyDatabaseSQLCmds_()
             if echo "$sqlErrorMsg" | grep -qE "^$sqlLockedRegExp"
             then
                 foundLocked=true ; maxTriesCount=25
-                echo -n > "$tempLogFilePath"  ##Clear for next error found##
+                printf '' > "$tempLogFilePath"  ##Clear for next error found##
                 sleep 2 ; continue
             fi
             if echo "$sqlErrorMsg" | grep -qE "^($corruptedBinExp)"
@@ -2070,7 +2376,7 @@ _ApplyDatabaseSQLCmds_()
            } > "$debgLogFilePath"
         fi
         cat "$tempLogFilePath" >> "$debgLogFilePath"
-        echo -n > "$tempLogFilePath"  ##Clear for next error found##
+        printf '' > "$tempLogFilePath"  ##Clear for next error found##
         [ "$triesCount" -ge "$maxTriesCount" ] && break
         [ "$errorCount" -ge "$maxErrorCount" ] && break
         sleep 1
@@ -2475,8 +2781,8 @@ Process_Upgrade()
 {
 	local foundError  foundLocked  resultStr  doUpdateDB=false
 
-	rm -f "$SCRIPT_STORAGE_DIR/.tableupgraded"
-	if [ ! -f "$SCRIPT_STORAGE_DIR/.chronyugraded" ]
+	rm -f "${SCRIPT_STORAGE_DIR}/.tableupgraded"
+	if [ ! -f "${SCRIPT_STORAGE_DIR}/.chronyugraded" ]
 	then
 		if [ "$(TimeServer check)" = "chronyd" ]
 		then
@@ -2521,12 +2827,12 @@ Process_Upgrade()
 		renice 0 $$
 		doUpdateDB=true
 	fi
-	if [ ! -f "$SCRIPT_STORAGE_DIR/lastx.csv" ]
+	if [ ! -f "${SCRIPT_STORAGE_DIR}/lastx.csv" ]
 	then
 		Generate_LastXResults
 		doUpdateDB=true
 	fi
-	if [ ! -f "$SCRIPT_STORAGE_DIR/ntpstatstext.js" ]
+	if [ ! -f "${SCRIPT_STORAGE_DIR}/ntpstatstext.js" ]
 	then
 		doUpdateDB=true
 		echo "Stats last updated: Not yet updated" > /tmp/ntpstatstitle.txt
@@ -2535,17 +2841,324 @@ Process_Upgrade()
 	"$doUpdateDB" && _UpdateDatabaseFileSizeInfo_
 }
 
-PressEnter()
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_CheckStuckCmdsConfig_()
 {
+	if [ ! -s "$WL_CmdHandlerLIB" ] || [ ! -s "$NVRAM_CmdHandlerLIB" ]
+	then return 1
+	fi
+	[ ! -f "$StuckCmdsCONFIG" ] && printf '' > "$StuckCmdsCONFIG"
+
+	if [ -s "$StuckCmdsCONFIG" ]
+	then
+		chmod 644 "$StuckCmdsCONFIG"
+		_DOStoUNIX_ "$StuckCmdsCONFIG"
+
+		if ! grep -q '^USE_WL_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		then
+			{
+			   echo "# To handle stuck 'wl' commands #"
+			   printf "USE_WL_CMD_HANDLR_LIB=true\n\n"
+			} >> "$StuckCmdsCONFIG"
+		fi
+		if ! grep -qE '^USE_WL_CMD_HANDLR_LIB=(true|false)$' "$StuckCmdsCONFIG"
+		then
+			sed -i 's/^USE_WL_CMD_HANDLR_LIB=.*/USE_WL_CMD_HANDLR_LIB=true/' "$StuckCmdsCONFIG"
+		fi
+
+		if ! grep -q '^USE_NVRAM_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		then
+			{
+			   echo "# To handle stuck 'nvram' commands #"
+			   printf "USE_NVRAM_CMD_HANDLR_LIB=true\n\n"
+			} >> "$StuckCmdsCONFIG"
+		fi
+		if ! grep -qE '^USE_NVRAM_CMD_HANDLR_LIB=(true|false)$' "$StuckCmdsCONFIG"
+		then
+			sed -i 's/^USE_NVRAM_CMD_HANDLR_LIB=.*/USE_NVRAM_CMD_HANDLR_LIB=true/' "$StuckCmdsCONFIG"
+		fi
+	else
+		{
+		   echo "# To handle stuck 'wl' commands #"
+		   printf "USE_WL_CMD_HANDLR_LIB=true\n\n"
+		   echo "# To handle stuck 'nvram' commands #"
+		   printf "USE_NVRAM_CMD_HANDLR_LIB=true\n\n"
+		} > "$StuckCmdsCONFIG"
+		chmod 644 "$StuckCmdsCONFIG"
+	fi
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_WL_CmdLibHandler_()
+{
+	if [ ! -s "$WL_CmdHandlerLIB" ]
+    then
+        Print_Output false "Library script [$WL_CmdHandlerLIB] is NOT found." "$PASS"
+        return 1
+    fi
+    local retCode=1
+
+    case "$1" in
+        ENABLE)
+            if [ ! -s "$StuckCmdsCONFIG" ] || \
+               ! grep -q '^USE_WL_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		    then
+                {
+                   echo "# To handle stuck 'wl' commands #"
+                   printf "USE_WL_CMD_HANDLR_LIB=true\n\n"
+                } >> "$StuckCmdsCONFIG"
+            fi
+            if ! grep -qE '^USE_WL_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+            then
+                sed -i 's/^USE_WL_CMD_HANDLR_LIB=.*/USE_WL_CMD_HANDLR_LIB=true/' "$StuckCmdsCONFIG"
+		    fi
+            if grep -qE '^USE_WL_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+            then
+                retCode=0
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is now ENABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is NOT enabled." "$PASS"
+            fi
+            ;;
+        DISABLE)
+            if [ ! -s "$StuckCmdsCONFIG" ] || \
+               ! grep -q '^USE_WL_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		    then
+                {
+                   echo "# To handle stuck 'wl' commands #"
+                   printf "USE_WL_CMD_HANDLR_LIB=false\n\n"
+                } >> "$StuckCmdsCONFIG"
+            fi
+            if ! grep -qE '^USE_WL_CMD_HANDLR_LIB=false$' "$StuckCmdsCONFIG"
+            then
+                sed -i 's/^USE_WL_CMD_HANDLR_LIB=.*/USE_WL_CMD_HANDLR_LIB=false/' "$StuckCmdsCONFIG"
+		    fi
+            if grep -qE '^USE_WL_CMD_HANDLR_LIB=false$' "$StuckCmdsCONFIG"
+            then
+                retCode=0
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is now DISABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is NOT disabled." "$PASS"
+            fi
+            ;;
+        STATUS)
+            if _Use_WL_CmdHandlerLib_
+            then
+                retCode=0
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is currently ENABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$WL_CmdHandlerLIB] is currently DISABLED." "$PASS"
+            fi
+            ;;
+    esac
+
+    return "$retCode"
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_NVRAM_CmdLibHandler_()
+{
+	if [ ! -s "$NVRAM_CmdHandlerLIB" ]
+    then
+        Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is NOT found." "$PASS"
+        return 1
+    fi
+    local retCode=1
+
+    case "$1" in
+        ENABLE)
+            if [ ! -s "$StuckCmdsCONFIG" ] || \
+               ! grep -q '^USE_NVRAM_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		    then
+                {
+                   echo "# To handle stuck 'nvram' commands #"
+                   printf "USE_NVRAM_CMD_HANDLR_LIB=true\n\n"
+                } >> "$StuckCmdsCONFIG"
+            fi
+            if ! grep -qE '^USE_NVRAM_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+            then
+                sed -i 's/^USE_NVRAM_CMD_HANDLR_LIB=.*/USE_NVRAM_CMD_HANDLR_LIB=true/' "$StuckCmdsCONFIG"
+		    fi
+            if grep -qE '^USE_NVRAM_CMD_HANDLR_LIB=true$' "$StuckCmdsCONFIG"
+            then
+                retCode=0
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is now ENABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is NOT enabled." "$PASS"
+            fi
+            ;;
+        DISABLE)
+            if [ ! -s "$StuckCmdsCONFIG" ] || \
+               ! grep -q '^USE_NVRAM_CMD_HANDLR_LIB=' "$StuckCmdsCONFIG"
+		    then
+                {
+                   echo "# To handle stuck 'nvram' commands #"
+                   printf "USE_NVRAM_CMD_HANDLR_LIB=false\n\n"
+                } >> "$StuckCmdsCONFIG"
+            fi
+            if ! grep -qE '^USE_NVRAM_CMD_HANDLR_LIB=false$' "$StuckCmdsCONFIG"
+            then
+                sed -i 's/^USE_NVRAM_CMD_HANDLR_LIB=.*/USE_NVRAM_CMD_HANDLR_LIB=false/' "$StuckCmdsCONFIG"
+		    fi
+            if grep -qE '^USE_NVRAM_CMD_HANDLR_LIB=false$' "$StuckCmdsCONFIG"
+            then
+                retCode=0
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is now DISABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is NOT disabled." "$PASS"
+            fi
+            ;;
+        STATUS)
+            if _Use_NVRAM_CmdHandlerLib_
+            then
+                retCode=0
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is currently ENABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Library script [$NVRAM_CmdHandlerLIB] is currently DISABLED." "$PASS"
+            fi
+            ;;
+    esac
+
+    return "$retCode"
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_CRU_CmdHandler_()
+{
+    if [ ! -s "$CRU_Cmd_SH" ] || [ ! -s "$CRU_CmdHandlerSH" ]
+    then
+        Print_Output false "The modified CRU script [$CRU_Cmd_SH] is NOT found." "$PASS"
+        return 1
+    fi
+    local retCode=1
+
+    case "$1" in
+        ENABLE)
+            if $CRU_CmdHandlerSH -enable >/dev/null
+            then
+                retCode=0
+                Print_Output false "Mounting the modified CRU script [$CRU_Cmd_SH] is now ENABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Could NOT enable mounting the modified CRU script [$CRU_Cmd_SH]." "$PASS"
+            fi
+            ;;
+        DISABLE)
+            if $CRU_CmdHandlerSH -disable >/dev/null
+            then
+                retCode=0
+                Print_Output false "Mounting the modified CRU script [$CRU_Cmd_SH] is now DISABLED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Could NOT disable mounting the modified CRU script [$CRU_Cmd_SH]." "$PASS"
+            fi
+            ;;
+        MOUNT)
+            if ! $CRU_CmdHandlerSH -checkEnable >/dev/null
+            then
+                Print_Output false "Mounting the modified CRU script [$CRU_Cmd_SH] is currently DISABLED." "$PASS"
+                return 1
+            fi
+            if $CRU_CmdHandlerSH -mount >/dev/null
+            then
+                retCode=0
+                Print_Output false "The modified CRU script [$CRU_Cmd_SH] is now MOUNTED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Could NOT mount the modified CRU script [$CRU_Cmd_SH]." "$PASS"
+            fi
+            ;;
+        UNMOUNT)
+            if $CRU_CmdHandlerSH -unmount >/dev/null
+            then
+                retCode=0
+                Print_Output false "The modified CRU script [$CRU_Cmd_SH] is now UNMOUNTED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "Could NOT unmount the modified CRU script [$CRU_Cmd_SH]." "$PASS"
+            fi
+            ;;
+        STATUS)
+            if $CRU_CmdHandlerSH -checkEnable >/dev/null
+            then
+                Print_Output false "Mounting the modified CRU script [$CRU_Cmd_SH] is currently ENABLED." "$PASS"
+            else
+                Print_Output false "Mounting the modified CRU script [$CRU_Cmd_SH] is currently DISABLED." "$PASS"
+            fi
+            if $CRU_CmdHandlerSH -status >/dev/null
+            then
+                retCode=0
+                Print_Output false "The modified CRU script [$CRU_Cmd_SH] is currently MOUNTED." "$PASS"
+            else
+                retCode=1
+                Print_Output false "The modified CRU script [$CRU_Cmd_SH] is currently UNMOUNTED." "$PASS"
+            fi
+            ;;
+    esac
+
+    return "$retCode"
+}
+
+##-------------------------------------##
+## Added by Martinski W. [2026-Oct-25] ##
+##-------------------------------------##
+_PromptYESorNO_()
+{
+	local yesORno  retCode=1  promptStr=""
+
+    ! "$isInteractive" && return 1
+
+	if [ $# -gt 0 ] && [ -n "$1" ]
+	then promptStr="$1"
+	fi
+
 	while true
 	do
-		printf "Press <Enter> key to continue..."
-		read -rs key
-		case "$key" in
-			*) break ;;
+		printf "$promptStr "
+		read -r yesORno
+		case "$yesORno" in
+			[Nn]|No|no) yesORno=No
+				retCode=1
+				break
+				;;
+			[Yy]|Yes|yes) yesORno=Yes
+				retCode=0
+				break
+				;;
+			 *) printf " Please answer Y or N"
+				if [ -z "$promptStr" ]
+				then printf ":"
+				else printf ".\n"
+				fi
+				;;
 		esac
 	done
-	return 0
+	echo "$yesORno"
+	return "$retCode"
+}
+
+##----------------------------------------##
+## Modified by Martinski W. [2026-Oct-25] ##
+##----------------------------------------##
+PressEnter()
+{
+   ! "$isInteractive" && return 0
+   printf "Press <Enter> key to continue..."
+   read -rs theKey ; echo
 }
 
 ##-------------------------------------##
@@ -2587,7 +3200,7 @@ ScriptHeader()
 
 	if "$showFullInfo"
 	then
-		DST_ENABLED="$(nvram get time_zone_dst)"
+		DST_ENABLED="$($NVRAM_Cmd get time_zone_dst)"
 		if ! Validate_Number "$DST_ENABLED"
 		then DST_ENABLED=0
 		fi
@@ -2596,7 +3209,7 @@ ScriptHeader()
 		else DST_ENABLED="Inactive"
 		fi
 
-		DST_SETTING="$(nvram get time_zone_dstoff)"
+		DST_SETTING="$($NVRAM_Cmd get time_zone_dstoff)"
 		DST_SETTING="$(echo "$DST_SETTING" | sed 's/M//g')"
 		DST_START="$(echo "$DST_SETTING" | cut -f1 -d",")"
 		DST_START="Month $(echo "$DST_START" | cut -f1 -d".") Week $(echo "$DST_START" | cut -f2 -d".") Weekday $(echo "$DST_START" | cut -f3 -d"." | cut -f1 -d"/") Hour $(echo "$DST_START" | cut -f3 -d"." | cut -f2 -d"/")"
@@ -2958,7 +3571,7 @@ Check_Requirements()
 {
 	CHECKSFAILED="false"
 
-	if [ "$(nvram get jffs2_scripts)" -ne 1 ]
+	if [ "$($NVRAM_Cmd get jffs2_scripts)" -ne 1 ]
 	then
 		nvram set jffs2_scripts=1
 		nvram commit
@@ -3026,6 +3639,7 @@ Menu_Install()
 	Update_File shared-jy.tar.gz
 	Update_File timeserverd
 
+	_PromptForMountingModifiedCRU_
 	Auto_Startup create 2>/dev/null
 	Auto_Cron create 2>/dev/null
 	Auto_ServiceEvent create 2>/dev/null
@@ -3055,13 +3669,23 @@ Menu_Install()
 ##-------------------------------------##
 _SetParameters_()
 {
-    if [ -f "/opt/share/$SCRIPT_NAME_LOWER.d/config" ]
-    then SCRIPT_STORAGE_DIR="/opt/share/$SCRIPT_NAME_LOWER.d"
-    else SCRIPT_STORAGE_DIR="/jffs/addons/$SCRIPT_NAME_LOWER.d"
-    fi
-    SCRIPT_CONF="$SCRIPT_STORAGE_DIR/config"
-    NTPDSTATS_DB="$SCRIPT_STORAGE_DIR/ntpdstats.db"
-    CSV_OUTPUT_DIR="$SCRIPT_STORAGE_DIR/csv"
+	if [ -d "$TMPDIR" ]
+	then sqlDBLogFilePath="${TMPDIR}/$sqlDBLogFileName"
+	else sqlDBLogFilePath="${TEMP_DIR}/$sqlDBLogFileName"
+	fi
+	_SQLCheckDBLogFileSize_
+
+	if [ -f "/opt/share/${SCRIPT_NAME_LOWER}.d/config" ]
+	then SCRIPT_STORAGE_DIR="/opt/share/${SCRIPT_NAME_LOWER}.d"
+	else SCRIPT_STORAGE_DIR="/jffs/addons/${SCRIPT_NAME_LOWER}.d"
+	fi
+	if [ -f /opt/bin/sqlite3 ]
+	then SQLITE3_PATH="/opt/bin/sqlite3"
+	else SQLITE3_PATH="/usr/sbin/sqlite3"
+	fi
+	SCRIPT_CONF="$SCRIPT_STORAGE_DIR/config"
+	NTPDSTATS_DB="$SCRIPT_STORAGE_DIR/ntpdstats.db"
+	CSV_OUTPUT_DIR="$SCRIPT_STORAGE_DIR/csv"
 }
 
 ##----------------------------------------##
@@ -3088,13 +3712,11 @@ Menu_Startup()
 	Entware_Ready
 	_SetParameters_
 	Check_Lock
-
-	if [ "$1" != "force" ]; then
-		sleep 7
-	fi
+	[ "$1" != "force" ] && sleep 7
 
 	Create_Dirs
 	Conf_Exists
+	_CheckStuckCmdsConfig_
 	ScriptStorageLocation load true
 	Create_Symlinks
 	Auto_Startup create 2>/dev/null
@@ -3323,13 +3945,14 @@ NTP_Ready()
 {
 	local theSleepDelay=15  ntpMaxWaitSecs=600  ntpWaitSecs
 
-	if [ "$(nvram get ntp_ready)" -eq 0 ]
+	if [ "$($NVRAM_Cmd get ntp_ready)" -eq 0 ]
 	then
 		Check_Lock
 		ntpWaitSecs=0
 		Print_Output true "Waiting for NTP to sync..." "$WARN"
 
-		while [ "$(nvram get ntp_ready)" -eq 0 ] && [ "$ntpWaitSecs" -lt "$ntpMaxWaitSecs" ]
+		while [ "$($NVRAM_Cmd get ntp_ready)" -eq 0 ] && \
+		      [ "$ntpWaitSecs" -lt "$ntpMaxWaitSecs" ]
 		do
 			if [ "$ntpWaitSecs" -gt 0 ] && [ "$((ntpWaitSecs % 30))" -eq 0 ]
 			then
@@ -3431,8 +4054,25 @@ Available commands:
   $SCRIPT_NAME_LOWER ntpredirect      apply firewall rules to intercept and redirect NTP traffic
   $SCRIPT_NAME_LOWER develop          switch to development branch version
   $SCRIPT_NAME_LOWER stable           switch to stable/production branch version
+
+For handling of stuck 'nvram' and 'wl' commands:
+
+  $SCRIPT_NAME_LOWER wlCmdLibEnable       Enable library script that handles stuck 'wl' commands  
+  $SCRIPT_NAME_LOWER wlCmdLibDisable      Disable library script that handles stuck 'wl' commands
+  $SCRIPT_NAME_LOWER wlCmdLibStatus       Report status of library script that handles stuck 'wl' commands
+
+  $SCRIPT_NAME_LOWER nvramCmdLibEnable    Enable library script that handles stuck 'nvram' commands 
+  $SCRIPT_NAME_LOWER nvramCmdLibDisable   Disable library script that handles stuck 'nvram' commands
+  $SCRIPT_NAME_LOWER nvramCmdLibStatus    Report status of library script that handles stuck 'nvram' commands
+
+  $SCRIPT_NAME_LOWER cruCmdMountOn        To mount a modified version of the built-in 'cru' script
+  $SCRIPT_NAME_LOWER cruCmdMountOff       To unmount a modified version of the built-in 'cru' script
+  $SCRIPT_NAME_LOWER cruCmdMountEnable    To enable mounting a modified version of the built-in 'cru' script
+  $SCRIPT_NAME_LOWER cruCmdMountDisable   To disable mounting a modified version of the built-in 'cru' script
+  $SCRIPT_NAME_LOWER cruCmdMountStatus    Reports whether the modified version of the built-in 'cru' script
+                                 is mounted or unmounted.
 EOF
-	printf "\n"
+	echo
 }
 
 ##-------------------------------------##
@@ -3441,12 +4081,6 @@ EOF
 TMPDIR="$SHARE_TEMP_DIR"
 SQLITE_TMPDIR="$TMPDIR"
 export SQLITE_TMPDIR TMPDIR
-
-if [ -d "$TMPDIR" ]
-then sqlDBLogFilePath="${TMPDIR}/$sqlDBLogFileName"
-else sqlDBLogFilePath="/tmp/var/tmp/$sqlDBLogFileName"
-fi
-_SQLCheckDBLogFileSize_
 
 _SetParameters_
 JFFS_LowFreeSpaceStatus="OK"
@@ -3563,7 +4197,7 @@ case "$1" in
 		exit 0
 	;;
 	forceupdate)
-		Update_Version force
+		Update_Version force unattended
 		exit 0
 	;;
 	amtmupdate)
@@ -3571,11 +4205,62 @@ case "$1" in
 		ScriptUpdateFromAMTM "$@"
 		exit "$?"
 	;;
+	checkupdate)
+		Update_Check
+		exit 0
+	;;
+	wlCmdLibEnable)
+		_WL_CmdLibHandler_ ENABLE
+		exit 0
+	;;
+	wlCmdLibDisable)
+		_WL_CmdLibHandler_ DISABLE
+		exit 0
+	;;
+	wlCmdLibStatus)
+		_WL_CmdLibHandler_ STATUS
+		exit 0
+	;;
+	nvramCmdLibEnable)
+		_NVRAM_CmdLibHandler_ ENABLE
+		exit 0
+	;;
+	nvramCmdLibDisable)
+		_NVRAM_CmdLibHandler_ DISABLE
+		exit 0
+	;;
+	nvramCmdLibStatus)
+		_NVRAM_CmdLibHandler_ STATUS
+		exit 0
+	;;
+	cruCmdMountOn)
+		_CRU_CmdHandler_ MOUNT
+		exit 0
+	;;
+	cruCmdMountOff)
+		_CRU_CmdHandler_ UNMOUNT
+		exit 0
+	;;
+	cruCmdMountEnable)
+		_CRU_CmdHandler_ ENABLE
+		exit 0
+	;;
+	cruCmdMountDisable)
+		_CRU_CmdHandler_ DISABLE
+		exit 0
+	;;
+	cruCmdMountStatus)
+		_CRU_CmdHandler_ STATUS
+		exit 0
+	;;
 	postupdate)
 		Create_Dirs
 		Conf_Exists
 		ScriptStorageLocation load true
 		Create_Symlinks
+		_MoveToSharedLibsDir_
+		_CheckStuckCmdsConfig_
+		_PromptForMountingModifiedCRU_
 		Auto_Startup create 2>/dev/null
 		Auto_Cron create 2>/dev/null
 		Auto_ServiceEvent create 2>/dev/null
@@ -3584,10 +4269,6 @@ case "$1" in
 		Shortcut_Script create
 		Set_Version_Custom_Settings local "$SCRIPT_VERSION"
 		Set_Version_Custom_Settings server "$SCRIPT_VERSION"
-		exit 0
-	;;
-	checkupdate)
-		Update_Check
 		exit 0
 	;;
 	uninstall)
@@ -3606,13 +4287,13 @@ case "$1" in
 	;;
 	develop)
 		SCRIPT_BRANCH="develop"
-		SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/$SCRIPT_NAME/$SCRIPT_BRANCH"
+		SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/$SCRIPT_NAME/${SCRIPT_BRANCH}"
 		Update_Version force
 		exit 0
 	;;
 	stable)
 		SCRIPT_BRANCH="master"
-		SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/$SCRIPT_NAME/$SCRIPT_BRANCH"
+		SCRIPT_REPO="https://raw.githubusercontent.com/AMTM-OSR/$SCRIPT_NAME/${SCRIPT_BRANCH}"
 		Update_Version force
 		exit 0
 	;;

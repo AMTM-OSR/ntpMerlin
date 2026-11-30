@@ -1,7 +1,7 @@
 # ntpMerlin
 
-## v3.4.16
-### Updated on 2026-Jun-24
+## v3.5.0
+### Updated on 2026-Nov-29
 
 ## About
 ntpMerlin implements an NTP time server for AsusWRT Merlin with charts for daily, weekly and monthly summaries of performance. A choice between ntpd and chrony is available.
