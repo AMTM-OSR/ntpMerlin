@@ -1,13 +1,22 @@
 #!/bin/sh
 #
-# Last Modified: 2026-Apr-11
+# Last Modified: 2026-Nov-29
 #
 # shellcheck disable=SC2039 disable=SC3043
 #
 trap '' HUP
 
-readonly VERSIONstr="3.4.15"
+readonly VERSIONstr="3.5.0"
 readonly logTagStr="timeserverd_[$$]"
+
+# To handle stuck 'nvram' commands #
+readonly sharedLibsPATH="/jffs/addons/shared-libs"
+readonly NVRAM_CmdHandler="${sharedLibsPATH}/NVRAM_CmdHandler.lib.sh"
+
+if [ -s "$NVRAM_CmdHandler" ]
+then . "$NVRAM_CmdHandler"
+else NVRAM_Cmd="$(which nvram | head -n1)"
+fi
 
 # Workaround for Entware ELF binaries compiled with RUNPATH #
 unset LD_LIBRARY_PATH
@@ -19,12 +28,12 @@ WaitFor_NTP_Ready()
 {
     local theSleepDelay=15  ntpMaxWaitSecs=600  ntpWaitSecs
 
-    [ "$(nvram get ntp_ready)" -eq 1 ] && return 0
+    [ "$($NVRAM_Cmd get ntp_ready)" -eq 1 ] && return 0
 
     ntpWaitSecs=0
     logger -st "$logTagStr" "Waiting for NTP to sync before starting..."
 
-    while [ "$(nvram get ntp_ready)" -eq 0 ] && [ "$ntpWaitSecs" -lt "$ntpMaxWaitSecs" ]
+    while [ "$($NVRAM_Cmd get ntp_ready)" -eq 0 ] && [ "$ntpWaitSecs" -lt "$ntpMaxWaitSecs" ]
     do
         sleep "$theSleepDelay"
         ntpWaitSecs="$((ntpWaitSecs + theSleepDelay))"
@@ -136,8 +145,8 @@ then
 
 	mkdir -p /opt/var/lib/chrony
 	mkdir -p /opt/var/run/chrony
-	chmod -R 770 /opt/var/lib/chrony
-	chmod -R 770 /opt/var/run/chrony
+	chmod 770 /opt/var/lib/chrony
+	chmod 770 /opt/var/run/chrony
 	chown -R nobody:nobody /opt/var/lib/chrony
 	chown -R nobody:nobody /opt/var/run/chrony
 	[ ! -L /opt/etc/passwd ] && \
