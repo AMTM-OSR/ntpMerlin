@@ -448,6 +448,23 @@ Update_Check()
 	return 0
 }
 
+_DownloadScriptUpdate_()
+{
+	local tempScriptFile="${TEMP_DIR}/${SCRIPT_NAME_LOWER}.sh.TMP.$$.SH"
+	rm -f "$tempScriptFile"
+	if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$tempScriptFile"
+	then return 1
+	fi
+	## A captive portal or proxy can answer with a page instead of the script ##
+	if ! sh -n "$tempScriptFile" 2>/dev/null
+	then
+		rm -f "$tempScriptFile"
+		Print_Output true "The downloaded $SCRIPT_NAME script file is not a valid shell script." "$ERR"
+		return 1
+	fi
+	mv -f "$tempScriptFile" "$SCRIPT_FPATH"
+}
+
 ##----------------------------------------##
 ## Modified by Martinski W. [2025-Jan-04] ##
 ##----------------------------------------##
@@ -478,7 +495,7 @@ Update_Version()
 				return 1
 			fi
 
-			if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$SCRIPT_FPATH"
+			if ! _DownloadScriptUpdate_
 			then
 				Print_Output true "$SCRIPT_NAME script file was NOT updated. Download failed." "$ERR"
 				Clear_Lock
@@ -516,7 +533,7 @@ Update_Version()
 
 	if [ "$1" = "force" ]
 	then
-		if ! Download_File "$SCRIPT_REPO" "${SCRIPT_NAME_LOWER}.sh" "$SCRIPT_FPATH"
+		if ! _DownloadScriptUpdate_
 		then
 			Print_Output true "$SCRIPT_NAME script file was NOT updated. Download failed." "$ERR"
 			Clear_Lock
@@ -1282,6 +1299,9 @@ NTP_Redirect()
 					fi
 					iptables "$ACTION" FORWARD "$FWRDSTART" -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
 					iptables "$ACTION" FORWARD "$FWRDSTART" -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
+				else
+					iptables -D FORWARD -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
+					iptables -D FORWARD -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
 				fi
 				ip6tables "$ACTION" FORWARD -i br0 -p tcp --dport 123 -j REJECT 2>/dev/null
 				ip6tables "$ACTION" FORWARD -i br0 -p udp --dport 123 -j REJECT 2>/dev/null
