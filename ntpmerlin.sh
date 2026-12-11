@@ -696,6 +696,12 @@ Update_File()
 				Print_Output true "Download failed for shared archive file [$1]" "$ERR"
 				return 1
 			fi
+			if [ "$(md5sum "${SHARED_DIR}/$1" | awk '{print $1}')" != "$(cat "$tempFileMD5")" ]
+			then
+				rm -f "$tempFileMD5" "${SHARED_DIR}/$1"
+				Print_Output true "The shared archive file [$1] does not match its MD5 checksum." "$ERR"
+				return 1
+			fi
 			if tar -xzf "${SHARED_DIR}/$1" -C "$SHARED_DIR"
 			then
 				mv -f "$tempFileMD5" "${SHARED_DIR}/${1}.md5"
@@ -900,7 +906,8 @@ Conf_Exists()
 	then
 		chmod 0644 "$SCRIPT_CONF"
 		_DOStoUNIX_ "$SCRIPT_CONF"
-		sed -i -e 's/"//g' "$SCRIPT_CONF"
+		if grep -q '"' "$SCRIPT_CONF"
+		then sed -i -e 's/"//g' "$SCRIPT_CONF" ; fi
 
 		if grep -q "OUTPUTDATAMODE" "$SCRIPT_CONF"; then
 			sed -i '/OUTPUTDATAMODE/d;' "$SCRIPT_CONF"
