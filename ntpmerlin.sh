@@ -33,6 +33,9 @@
 # shellcheck disable=SC3045
 ##############################################################
 
+# Router hooks can start with umask 0000. Preserve any stricter restrictions.
+umask go-w
+
 ### Start of script variables ###
 readonly SCRIPT_NAME="ntpMerlin"
 readonly SCRIPT_NAME_LOWER="$(echo "$SCRIPT_NAME" | tr 'A-Z' 'a-z' | sed 's/d//')"
@@ -594,6 +597,8 @@ Update_File()
 			Print_Output true "New version of $1 downloaded" "$PASS"
 			TimeServer_Customise
 		else
+			# An older installation can have the right contents but the wrong mode.
+			chmod 0755 "/opt/etc/init.d/$1" || return 1
 			TimeServer_ServiceCheck false
 		fi
 	elif [ "$1" = "ntp.conf" ] || [ "$1" = "chrony.conf" ]
@@ -1535,8 +1540,8 @@ TimeServer_Customise()
 		rm -f /opt/etc/init.d/S77chronyd
 	fi
 
-	mv -f "$tempTimeServerPath" "$initTimeServerPath"
-	chmod a+x "$initTimeServerPath"
+	mv -f "$tempTimeServerPath" "$initTimeServerPath" || return 1
+	chmod 0755 "$initTimeServerPath" || return 1
 
 	if [ "$timeServer_ID" = "chronyd" ]
 	then
@@ -1579,8 +1584,8 @@ TimeServer_ServiceCheck()
         then
             "$initTimeServerPath" stop >/dev/null 2>&1
             sleep 2 ; killall -q "$TIMESERVER_ID"
-            cp -fp "$saveTimeServerPath" "$initTimeServerPath"
-            chmod a+x "$initTimeServerPath"
+            cp -fp "$saveTimeServerPath" "$initTimeServerPath" || return 1
+            chmod 0755 "$initTimeServerPath" || return 1
         fi
         if [ -z "$(pidof "$TIMESERVER_ID")" ]
         then "$initTimeServerPath" restart
@@ -1676,11 +1681,12 @@ ScriptStorageLocation()
 			if [ "$STORAGELOCATION" = "usb" ]
 			then
 				SCRIPT_STORAGE_DIR="/opt/share/${SCRIPT_NAME_LOWER}.d"
+				chmod 0755 "$SCRIPT_DIR"
 			elif [ "$STORAGELOCATION" = "jffs" ]
 			then
 				SCRIPT_STORAGE_DIR="/jffs/addons/${SCRIPT_NAME_LOWER}.d"
 			fi
-			chmod 777 "$SCRIPT_STORAGE_DIR"
+			chmod 0755 "$SCRIPT_STORAGE_DIR"
 			NTPDSTATS_DB="$SCRIPT_STORAGE_DIR/ntpdstats.db"
 			CSV_OUTPUT_DIR="$SCRIPT_STORAGE_DIR/csv"
 			if [ $# -gt 1 ] && [ "$2" = "true" ]
