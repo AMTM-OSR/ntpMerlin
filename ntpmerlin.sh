@@ -1565,7 +1565,7 @@ TimeServer_ServiceCheck()
     then runFullCheck="$1" ; fi
 
     "$runFullCheck" && Entware_Ready
-    TIMESERVER_ID="$(TimeServer check)"
+    TIMESERVER_ID="${2:-$(TimeServer check)}"
     initTimeServerPath="/opt/etc/init.d/S77$TIMESERVER_ID"
     saveTimeServerPath="${SCRIPT_DIR}/S77$TIMESERVER_ID"
 
@@ -4137,8 +4137,21 @@ case "$1" in
 	generate)
 		NTP_Ready
 		Entware_Ready
-		TimeServer_ServiceCheck false
 		Check_Lock
+		# USB storage may have appeared while waiting for Entware.
+		_SetParameters_
+		# Never use the install default to select a running service.
+		setting="$(grep '^TIMESERVER=' "$SCRIPT_CONF" 2>/dev/null)" || setting=""
+		case "$setting" in
+			TIMESERVER=chronyd|TIMESERVER=ntpd)
+				TimeServer_ServiceCheck false "${setting#*=}"
+			;;
+			*)
+				Print_Output true "Missing or invalid TIMESERVER in $SCRIPT_CONF. Skipping this statistics run." "$WARN"
+				Clear_Lock
+				exit 1
+			;;
+		esac
 		Get_TimeServer_Stats
 		Clear_Lock
 		exit 0
